@@ -1,0 +1,12 @@
+.venv/
+.uv/
+.cache/
+.hf_home/
+models/
+data/
+results/
+logs/*
+!logs/.gitkeep
+__pycache__/
+*.pyc
+.pytest_cache/
