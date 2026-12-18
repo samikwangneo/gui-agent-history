@@ -1,0 +1,173 @@
+\documentclass{article}
+\usepackage[preprint]{neurips_2025}
+\makeatletter
+\renewcommand{\@noticestring}{CMSC848K course project report, Fall 2026.}
+\makeatother
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsfonts,amsmath}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{multirow}
+\usepackage{caption}
+\captionsetup{font=small}
+\makeatletter\newcommand{\tabinput}[1]{\@@input #1 }\makeatother
+
+\title{Pixels or Words? A Matched-Budget Comparison of\\Screenshot-History Compression for GUI Agents}
+
+\author{Samik Wangneo\\
+  University of Maryland, College Park\\
+  \texttt{swangneo@umd.edu}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+GUI agents built on vision-language models (VLMs) choose each action from the current screenshot plus a history of past screenshots and actions. Every past screenshot costs over a thousand visual tokens, so recent work compresses this history in very different ways (downscaling old frames, dropping unchanged patches, or replacing screens with text summaries), each evaluated with its own model, benchmark and budget. We compare these representations head-to-head in one training-free harness around a frozen Qwen2.5-VL-3B, giving every method the same history-token budget $B\in\{10,25,50,100\}\%$ of full history, on 908 steps of Multimodal-Mind2Web. We find that (i) for this frozen agent, raw visual history is harmful: full history drops step success from 17.7\% (past actions as text only) to 6.5\%, and the drop grows with trajectory length; (ii) at a matched budget, words beat pixels: text summaries are significantly better than downscaled frames at 25--100\% budgets and lose the least accuracy relative to the actions-only baseline (2 points); (iii) among pixel methods, keeping only the regions that changed between frames is consistently best; and (iv) a hybrid of summaries and recent pixels inherits the cost of its pixels rather than the strength of its words. Text summaries also have the lowest prefill cost of any history, though they require a one-time 3.7\,s generation per screen.
+\end{abstract}
+
+\section{Introduction}
+VLM-based GUI agents such as SeeClick~\citep{seeclick} act directly from screenshots. To act sensibly in step $t$ of a multi-step task, the agent needs some memory of steps $1,\dots,t-1$, and the most direct memory is the past screenshots themselves. These are expensive: a single 1280$\times$720 screenshot is 1,196 visual tokens for Qwen2.5-VL~\citep{qwen25vl}, so a four-screen history quadruples the prompt, and prefill latency and KV-cache memory grow with every step, even though consecutive screens are mostly identical.
+
+Several recent papers therefore compress the history. SimpAgent~\citep{simpagent} drops history image tokens after an early layer; GUIPruner~\citep{guipruner} downscales older frames; \citet{lihistory} study which history tokens to prune; ReVision~\citep{revision} removes patches that did not change across frames; and SecAgent~\citep{secagent} replaces past screens with text summaries. Each is evaluated with its own backbone, benchmark, token budget and usually its own fine-tuning, so it is unclear which \emph{representation} of the past is actually better. In particular, to our knowledge, \textbf{visual and textual history have not been compared on the same model at matched token cost}.
+
+We ask: \emph{at a fixed token budget, should an agent remember past screens as compressed pixels, as words, or as a mix of both?} We build one inference-only harness in which only the history representation changes, and evaluate nine representations (Figure~\ref{fig:repr}) at four budgets on the three test splits of Multimodal-Mind2Web~\citep{mind2web,seeact}. Our contributions are:
+\begin{itemize}
+\item A matched-budget, training-free comparison of baseline, pixel, word and hybrid history representations on one frozen VLM, with accuracy, token, latency and memory costs, task-level bootstrap confidence intervals and paired significance tests.
+\item A training-free analogue of cross-frame redundancy removal that drops unchanged visual tokens after the vision encoder while preserving their original multimodal rotary positions, verified to match the stock model exactly when nothing is dropped.
+\item The finding that, for a frozen small VLM, compressing visual history helps mostly because \emph{less} visual history is better, and that text summaries are the most robust way to keep information about past screens.
+\end{itemize}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figs/representations.pdf}
+\caption{One past screen (Target, ``Toilet Paper'' page) as each representation sees it at a 25\% budget. Downscale keeps the whole screen at lower resolution (this most recent screen gets the largest share of the budget; older ones get less); click crop keeps a native-resolution region around the element acted on; cross-frame diff keeps only the 28$\times$28 blocks that changed before the next screen (gray = dropped tokens); the summary is generated zero-shot by the same frozen model.}
+\label{fig:repr}
+\end{figure}
+
+\section{Related Work}
+\textbf{GUI agents and offline benchmarks.} SeeClick~\citep{seeclick} showed that VLMs can ground actions from screenshots alone, and Qwen2.5-VL~\citep{qwen25vl} is a strong open backbone with native GUI grounding. Mind2Web~\citep{mind2web} and its screenshot version Multimodal-Mind2Web~\citep{seeact}, as well as AndroidControl~\citep{androidcontrol}, support offline step-level evaluation with ground-truth action histories.
+
+\textbf{Token reduction within an image.} FastV~\citep{fastv} prunes low-attention visual tokens after the early layers of the LLM, and ShowUI~\citep{showui} merges redundant UI patches within a screenshot. These methods compress the \emph{current} screen; we hold the current screen fixed and only compress the past.
+
+\textbf{History compression.} SimpAgent~\citep{simpagent} masks history image tokens after an early layer; GUIPruner~\citep{guipruner} assigns lower resolution to older frames; \citet{lihistory} analyze which history-screenshot tokens can be pruned; ReVision~\citep{revision} drops patches unchanged across consecutive frames; and SecAgent~\citep{secagent} summarizes past screens as semantic text. Most of these methods are trained or fine-tuned with their compression. We instead reimplement the core idea of each in a training-free form, so that differences come from the representation and not from training.
+
+\section{Method}
+\label{sec:method}
+\textbf{Agent and prompt.} The agent is a frozen Qwen2.5-VL-3B-Instruct with greedy decoding. For step $t$ of a task, the prompt contains the task instruction, the ground-truth past actions as text (e.g.\ ``\texttt{[link] Mac -> CLICK}'', standard for offline evaluation~\citep{mind2web}), the history representation, and the current screen at full resolution (1288$\times$728, 1,196 tokens). Each history screen is labeled with the action that was already taken on it, and the model is asked to output one JSON action \texttt{\{"action": CLICK|TYPE|SELECT, "point": [x, y], "value": ...\}} with a point on the current screen. The prompt is identical for all methods except for the history block.
+
+\textbf{History window and budget.} We consider the last $W=4$ past screens. Full history at step $t$ costs $T_\text{full}=n\cdot F$ tokens, with $n=\min(t,W)$ and $F=1196$. A method run at budget $B$ may spend at most $\lfloor B\cdot T_\text{full}\rfloor$ \emph{history tokens}, counting visual tokens that reach the LLM and summary text tokens. Past actions are not counted because they are identical across methods. Because Qwen2.5-VL maps each 28$\times$28 pixel block to one LLM token, we size every image to multiples of 28 and know its exact cost; the budget is enforced per step and verified in tests.
+
+\textbf{Representations.} We compare three references and six budgeted methods:
+\begin{itemize}
+\item \textbf{No history}: neither past actions nor screens. \textbf{Actions only}: past actions as text, no screens (0 history tokens). \textbf{Full history}: all $n$ past screens at full resolution ($B=100\%$).
+\item \textbf{Last-$k$ frames}: the $k=\lfloor B\cdot n\rfloor$ most recent full screens.
+\item \textbf{Pixels: downscale} (GUIPruner-style): every past screen is kept, with token shares proportional to $0.5^{\text{age}-1}$ (older screens smaller), water-filled under the budget and resized with the aspect ratio preserved.
+\item \textbf{Pixels: click crop}: a native-resolution crop, centered on the element that was acted on in that step, of $B\cdot F$ tokens per screen.
+\item \textbf{Pixels: cross-frame diff} (training-free ReVision analogue): for each past screen we compute the mean absolute grayscale difference of every 28$\times$28 block against the \emph{next} screen, which the model also sees. Blocks with a difference above 3/255 are kept, most-changed first, up to $B\cdot F$ tokens per screen. The full screen is encoded by the vision encoder; the dropped tokens are removed from the LLM input together with their 3D M-RoPE position ids, so kept tokens keep their original spatial positions. With nothing dropped, our decoder produces exactly the argmax tokens of a cache-free forward pass of the stock model.
+\item \textbf{Words: summaries} (SecAgent-style): the same frozen model writes a zero-shot description of each past screen (task-conditioned, $\le$120 words, most important information first), cached once per screen and truncated to $B\cdot F$ tokens.
+\item \textbf{Hybrid} (new): summaries for screens of age $\ge 3$, and downscaled pixels for the two most recent screens using the remaining budget.
+\end{itemize}
+At $B=100\%$, last-$k$, downscale and click crop reduce to full history. Diff and summaries use their natural length when it is under the budget, so we also report accuracy against the \emph{actual} number of history tokens used.
+
+\section{Experimental Setup}
+\textbf{Data.} We use the three test splits of Multimodal-Mind2Web~\citep{seeact}: Cross-Task, Cross-Website and Cross-Domain. Two parquet shards per split are downloaded; only tasks whose steps are all present are kept, and tasks are sampled with a fixed seed until each split has at least 300 scorable steps. This gives 145 tasks and 973 steps, of which 908 are scored (303/304/301 per split). Dataset screenshots are full pages (up to 58k pixels tall), so each step gets one 1280$\times$720 viewport containing the target: the top of the page if the target is visible there, otherwise a seeded scroll position. Steps without a target box, or whose box is blank in the screenshot (e.g.\ a dropdown option the screenshot did not capture), are kept as history but not scored.
+
+\textbf{Metrics.} Following screenshot-based evaluation~\citep{seeclick}, \emph{element accuracy} is whether the predicted point lies inside a gold element box; \emph{operation F1} is the token F1 between predicted and gold ``\texttt{OP value}'' strings~\citep{mind2web}; \emph{step success rate} (SR) requires a correct element, operation and value. We report 95\% confidence intervals by bootstrap over tasks, and exact paired McNemar tests with Holm correction over 31 planned comparisons. For cost we report history and prompt tokens, prefill latency, end-to-end latency and peak GPU memory, measured in a separate run on a single RTX A5000 at batch size 1, after warm-up, on 90 steps (30 per split) that have a full four-screen window. The accuracy grid (27 configurations $\times$ 908 steps $=$ 24{,}516 predictions) ran on four RTX A4000 GPUs in about 2.5 hours each, including summary generation; identical prompts (e.g.\ every method at step 1) were computed once and shared.
+
+\section{Results}
+\label{sec:results}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figs/main_budget.pdf}
+\caption{Accuracy vs.\ history budget on all 908 steps. Left/middle: step success and element accuracy vs.\ budget (shaded: 95\% task-bootstrap CIs). Right: step success vs.\ the actual history tokens used. Horizontal lines are the three references. Every pixel method degrades as it is given more tokens; summaries stay flat because they use $\sim$250 tokens at every budget.}
+\label{fig:main}
+\end{figure}
+
+\begin{table}[t]
+\caption{Step success rate / element accuracy on all splits (908 steps). Bold: best method at each budget (last-$k$ at 10\% has $k=0$ and equals actions only). Last column: mean history tokens per step at $B=10\%$ and $B=100\%$.}
+\label{tab:main}
+\centering
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{lccccc}
+\toprule
+Representation & $B=10\%$ & $25\%$ & $50\%$ & $100\%$ & History tokens \\
+\midrule
+\tabinput{tables/main.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Visual history hurts the frozen agent.} Table~\ref{tab:main} and Figure~\ref{fig:main} show the main result. Giving past actions as text helps (17.7\% vs.\ 13.0\% SR without history, $p<10^{-4}$), but adding the past screens at full resolution cuts SR to 6.5\% and element accuracy from 34.9\% to 15.6\%: full history is correct on only 3 steps where actions-only fails, and wrong on 105 where actions-only succeeds ($p<10^{-4}$). The effect is monotonic for every pixel method: more visual tokens means lower accuracy. Last-$k$ at 10\% has $k=0$ and is identical to actions-only, which is the best configuration overall. Figure~\ref{fig:pos} (left) shows that the damage grows with the length of the trajectory: all methods score 24.8\% on the first step (no history yet), but at steps 6 and later full history reaches only 1.6\%, versus 12.1\% for actions only and 9.4\% for summaries.
+
+\textbf{At matched budgets, words beat pixels.} Summaries are significantly better than downscaled screens at every budget from 25\% on (15.6\% vs.\ 12.7\% at 25\%, Holm $p=0.006$; 15.6\% vs.\ 11.5\% at 50\%, $p<10^{-4}$) and are statistically tied at 10\% (15.5\% vs.\ 14.4\%, $p=0.19$). Summaries cost about 100 tokens per screen, so they are only lightly truncated at the 10\% budget (120 tokens per screen) and produce identical prompts at 25--100\%. Relative to actions-only they lose about 2 points (15.6\% vs.\ 17.7\%, paired $p=0.009$), whereas every pixel configuration that spends 25\% or more loses 3--11 points ($p<0.001$ for all). Only diff at 10\% comes as close (16.2\%, $p=0.04$).
+
+\textbf{Among pixels, keep what changed.} Cross-frame diff is the best pixel method at every budget (16.2\%, 14.5\%, 12.7\%, 10.5\%) and beats downscaling by about 2 points at 10\% and 25\% (paired $p=0.026$ and $0.024$, not significant after Holm correction). Even with no budget cap, diff keeps only half of the visual history tokens (1,514 vs.\ 3,055 per step) and loses far less accuracy than full history (10.5\% vs.\ 6.5\%, $p<10^{-4}$). Click crops at the same budget are no better than downscaling: a sharp view of the clicked element does not compensate for losing the rest of the screen.
+
+\textbf{The hybrid inherits the cost of its pixels.} Hybrid matches downscaling at every budget and is significantly worse than summaries alone at 25\% and 50\% (Holm $p=0.002$ and $<10^{-4}$). Because summaries need only a small part of the budget, the hybrid spends almost all of it on pixels of the two most recent screens, which is exactly the representation that hurts.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figs/position_split.pdf}
+\caption{Left: step success by position in the trajectory (number of scored steps in parentheses). Right: step success per test split for the references and the best budget of each family.}
+\label{fig:pos}
+\end{figure}
+
+\textbf{Splits.} The pattern holds on all three splits (Figure~\ref{fig:pos}, right) and is largest on Cross-Domain (actions only 26.2\%, diff@10\% 24.9\%, summaries 22.6\%, full 6.6\%). On Cross-Task and Cross-Website the compressed methods are close to the text-only references, while full history again falls to 6--7\%.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\begin{minipage}[t]{0.515\linewidth}
+\centering
+\caption{Cost on one RTX A5000 (90 steps with a full 4-screen window, batch 1). Tokens are per step; latency in seconds; memory in GB.}
+\label{tab:cost}
+\setlength{\tabcolsep}{2.2pt}
+\begin{tabular}{lccccc}
+\toprule
+ & Hist. & Prompt & Prefill & Total & Mem. \\
+\midrule
+\tabinput{tables/cost.tex}
+\bottomrule
+\end{tabular}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.46\linewidth}
+\centering
+\caption{Automatic error categories (\% of scored steps): correct, wrong element, wrong operation, wrong value, repeating an earlier step, and skipping ahead.}
+\label{tab:err}
+\setlength{\tabcolsep}{1.8pt}
+\begin{tabular}{lcccccc}
+\toprule
+ & OK & Elem. & Op & Val. & Rep. & Skip \\
+\midrule
+\tabinput{tables/errors.tex}
+\bottomrule
+\end{tabular}
+\end{minipage}
+\end{table}
+
+\textbf{Cost.} Table~\ref{tab:cost} reports costs on steps with a full window. Full history quadruples the prompt (6.4k vs.\ 1.5k tokens) and prefill time (1.91\,s vs.\ 0.41\,s). Summaries add only 0.05\,s of prefill over actions-only, but each screen needs one extra VLM call to summarize it (3.7\,s and 101 generated tokens on average; 819 screens, 0.84 GPU-hours in total), which is amortized because each screen is summarized once and reused by later steps. Diff reduces LLM tokens but not latency (1.50\,s at 25\%), because every past screen still passes through the vision encoder; a deployed version would drop patches before encoding. Peak memory changes little (7.3--8.2\,GB) because the 3B model's weights dominate at this context length.
+
+\textbf{What goes wrong.} Table~\ref{tab:err} uses automatic categories: a wrong element, a wrong operation or value, \emph{repeat} (the prediction matches an earlier step's value or element) and \emph{skip} (it matches a later step's value). Wrong elements dominate everywhere, and they grow from 58.6\% of steps with actions only to 75.6\% with full history. Full and downscaled pixel history also increase repetition of earlier steps (5.5\% $\rightarrow$ 8.1--10.2\%), even though every history screen is labeled with the action already done on it, while diff (6.7\%) and summaries (5.6\%) barely do. In development runs before that label was added, the model with full history often clicked coordinates of an element from an \emph{earlier} screen: the small frozen VLM struggles to keep track of which of five screenshots it is supposed to act on.
+
+\section{Discussion and Limitations}
+\textbf{Why does visual history hurt?} Qwen2.5-VL-3B was not trained to act on the last of several near-identical screenshots, and the past actions already carry most of the information that the past screens add. Extra screens therefore act as distractors for grounding rather than as memory. Text summaries add information in a form the model does not confuse with the current screen, which explains why they are both cheap and safe. Change-only pixels help for the same reason: dropping unchanged blocks removes the parts of old screens that look most like the current one.
+
+\textbf{Limitations.} (1) We study one frozen 3B model; agents fine-tuned with screenshot histories, and larger models, may benefit from visual history, and the ranking of representations could change. (2) We evaluate offline with ground-truth past actions, which makes actions-only a strong baseline; in online use, past actions are the agent's own and can be wrong, and screens may be needed to notice that. (3) We use about 300 steps per split rather than the full test sets, and a fixed 1280$\times$720 viewport around each target, which is easier than full-page screenshots. (4) Our training-free versions of prior methods capture their core idea but not their training; in particular our diff drops tokens after the vision encoder, so it saves LLM tokens but not vision compute. (5) Mobile benchmarks (AndroidControl) and the 7B model were left for future work because of time and storage limits.
+
+\section{Conclusion}
+At matched token budgets on Multimodal-Mind2Web, a frozen Qwen2.5-VL-3B agent does best when it remembers the past as words: past actions as text are the strongest single history, text summaries of past screens are cheap and cost at most about two points, and every form of compressed pixels gets worse the more of it the model sees, with change-only pixels degrading least. For practitioners using frozen VLM agents, the results suggest keeping history textual and, if screens are needed, sending only what changed. Whether these conclusions hold for agents trained with visual history is the most important next question.
+
+\small
+\bibliographystyle{plainnat}
+\bibliography{refs}
+
+\end{document}

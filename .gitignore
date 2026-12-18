@@ -4,9 +4,10 @@
 .hf_home/
 models/
 data/
-results/
+/results/
 logs/*
 !logs/.gitkeep
 __pycache__/
 *.pyc
 .pytest_cache/
+results_nexus/

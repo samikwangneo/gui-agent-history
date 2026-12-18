@@ -1,0 +1,8 @@
+{
+  "n_frames_summarized": 819,
+  "mean_gen_tokens": 101.47252747252747,
+  "mean_gen_seconds": 3.681387025838817,
+  "total_gen_hours": 0.8375155483783308,
+  "mean_prompt_tokens": 1331.9755799755799,
+  "note": "one extra VLM call per past screen; amortized because each screen is summarized once"
+}

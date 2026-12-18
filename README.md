@@ -1,159 +1,129 @@
-# Pixels or Words? Screenshot-history compression for GUI agents
+# Pixels or Words? Screenshot-History Compression for GUI Agents
 
-CMSC848K project. A **training-free, inference-only** harness around a frozen
-**Qwen2.5-VL-3B-Instruct** in which only the *history representation* changes. Every
-method gets the same history-token budget B ∈ {10, 25, 50, 100}% of full history, on
-**Multimodal-Mind2Web** (cross-task / cross-website / cross-domain).
+GUI agents built on vision-language models (VLMs) choose each action from the current
+screenshot plus a history of past screenshots and actions. A single 1280×720 screenshot is
+~1,200 visual tokens, so history quickly dominates the prompt. Recent papers compress it in
+very different ways: downscaling old frames, dropping unchanged patches, or replacing screens
+with text summaries. Each is evaluated with its own model, benchmark and budget.
 
----
+This project compares those representations **head-to-head, on one frozen model, at matched
+token budgets**. It asks: *at a fixed token budget, should an agent remember past screens as
+compressed pixels, as words, or as a mix of both?*
 
-## Runbook (Nexus) — what you actually do
+📄 **Report:** [`paper/main.pdf`](paper/main.pdf) (6 pages, NeurIPS format)
 
-All commands run from the repo folder on Nexus. Total hands-on time ≈ 30 min; GPU time ≈ one night.
+![What each history representation looks like](paper/figs/representations.png)
 
-### 0. Get the code onto Nexus (once)
-```bash
-# on your laptop: connect the UMD GlobalProtect VPN, then
-ssh <your-username>@nexusclass.umiacs.umd.edu
+## Setup
 
-# on Nexus: make an SSH key and add it to GitHub (Settings -> SSH and GPG keys -> New SSH key)
-ssh-keygen -t ed25519 -C nexus -f ~/.ssh/id_ed25519 -N ""
-cat ~/.ssh/id_ed25519.pub        # paste this into GitHub
-git clone git@github.com:samikwangneo/gui-agent-history.git
-cd gui-agent-history
-```
+| | |
+|---|---|
+| Agent | Frozen **Qwen2.5-VL-3B-Instruct**, greedy decoding, no training |
+| Data | **Multimodal-Mind2Web**: Cross-Task, Cross-Website and Cross-Domain test splits; 145 tasks, 908 scored steps (~300 per split) |
+| History | The last 4 past screens; ground-truth past actions given as text (standard offline step-level evaluation) |
+| Budget | Each method may spend at most B ∈ {10, 25, 50, 100}% of the full-history tokens (visual tokens reaching the LLM + summary text tokens) |
+| Metrics | Element accuracy, operation F1 and step success rate; 95% task-level bootstrap CIs; paired McNemar tests with Holm correction; prefill latency and peak memory |
 
-### 1. Install (login node, ~10 min, ~6 GB)
-```bash
-bash setup/install.sh
-```
-Ends with `131 passed`. Everything (Python, packages, caches) lives inside the repo folder.
+### Representations
 
-### 2. Download model + data (login node, ~10–15 min, ~8 GB)
-```bash
-bash setup/download.sh
-```
-Downloads Qwen2.5-VL-3B (~7.5 GB) and 2 parquet shards per Mind2Web test split (deleted
-after processing), crops the viewports automatically, and prints the number of tasks/steps.
-It also writes 6 sample images with the gold target box drawn in green to `results/viz/`:
-open two of them (`scp` them to your laptop, or use VS Code Remote) — the green box should
-sit on a real element.
-
-### 3. Smoke test (GPU, ~15 min)
-```bash
-mkdir -p logs
-sbatch slurm/smoke.sbatch
-squeue -u $USER                      # wait until it's gone
-tail -30 logs/gah-smoke-*.out        # must end with "SMOKE TEST OK"
-```
-
-### 4. Overnight run
-```bash
-bash slurm/submit_all.sh             # 4 grid shards (1 GPU each) + latency job
-bash slurm/status.sh                 # check progress any time
-```
-Expected: each grid shard ~2–5 h on an A4000/A5000. The latency job waits until a GPU frees
-up (class accounts can use 4 GPUs at once) — `QOSMaxGpuPerUserLimit` in squeue is normal.
-
-**If a job fails or times out:** just run `sbatch slurm/grid.sbatch` again (or
-`sbatch --array=2 slurm/grid.sbatch` for one shard). Finished predictions are skipped.
-
-### 5. Analysis (login node, ~1 min)
-```bash
-source setup/env.sh
-python -m gah.analyze --run results/main --latency results/latency
-python -m gah.viz --preds results/main --config full --errors-only --n 40 --out results/main/analysis/errors_viz
-```
-Copy results to your laptop (run on the laptop):
-```bash
-scp -r <user>@nexusclass.umiacs.umd.edu:~/gui-agent-history/results/main/analysis ./analysis
-```
-
-### 6. Error analysis (manual, ~1 h)
-`results/main/analysis/errors.csv` has automatic error categories per config
-(wrong_element / repeat_prev / skip_ahead / wrong_op / wrong_value / parse_fail).
-`errors_viz/` has 40 failure images (green = gold box, red = prediction) to hand-label.
-
----
-
-## What is in the box
-
-```
-gah/prep_mind2web.py  download shards, auto-crop 1280x720 viewports, write steps.jsonl
-gah/imaging.py        token arithmetic (1 token = 28x28 px), resizing, crops, block diffs
-gah/history.py        all history methods + budget fitting          <- the core of the project
-gah/prompt.py         prompt, summary prompt, robust action parser
-gah/model.py          Qwen2.5-VL runner: visual-token dropping + greedy decode with KV cache
-gah/run.py            experiment grid: sharded, resumable, deduplicates identical prompts
-gah/metrics.py        element accuracy, operation F1, step success rate, error categories
-gah/analyze.py        tables, bootstrap CIs, McNemar tests, plots
-gah/viz.py            draw gold boxes / predictions on frames
-setup/                install.sh, download.sh, env.sh (keeps all caches inside the repo)
-slurm/                smoke / grid / latency jobs, submit_all.sh, status.sh
-tests/                logic tests (no GPU) and model tests
-```
-
-## Experimental setup (for the write-up)
-
-**Data.** Multimodal-Mind2Web test splits (HF `osunlp/Multimodal-Mind2Web`, revision recorded
-in `data/mind2web/manifest.json`). Two parquet shards per split; only complete tasks are kept;
-tasks are sampled with seed 0 until each split has ≥300 evaluable steps (~900 total).
-Screenshots in the dataset are full pages (up to ~58k px tall), so each step gets one
-1280×720 viewport that contains the target element: the top of the page if the target is
-visible there, else the page is "scrolled" so the target sits at a seeded-random height.
-Steps are excluded from scoring (but kept as history) if the target has no bounding box or
-the box is blank in the screenshot (std < 2, e.g. a dropdown menu the screenshot did not
-capture); ~10–20% of steps.
-
-**Agent.** Frozen Qwen2.5-VL-3B-Instruct, bf16, SDPA attention, greedy decoding, 64 new tokens.
-The current screen is always given at full resolution (1288×728 → 1196 visual tokens).
-Ground-truth past actions are given as text (standard offline step-level evaluation) to every
-method except *No history*. Output is JSON `{"action", "point", "value"}`; coordinates are in
-the pixel space of the current screen.
-
-**History window and budget.** The last W=4 past screens. Full history costs
-T_full = n_past × 1196 tokens; at budget B a method may spend ≤ ⌊B·T_full⌋ history tokens
-(visual tokens that reach the LLM + summary text tokens). Past actions are not counted
-(identical across methods). Every record stores the exact tokens used.
-
-| Method | Config | How the budget is met |
+| Method | Idea | How the budget is met |
 |---|---|---|
-| No history | `none` | no actions, no screens |
-| Actions only | `actions` | 0 history tokens |
-| Full history | `full` | 100% |
-| Last-k frames | `lastk@B` | k = ⌊B·n_past⌋ most recent full screens |
-| Pixels: age-based downscaling (GUIPruner-style) | `downscale@B` | token share ∝ 0.5^(age−1), water-filled under B, aspect ratio kept |
-| Pixels: click crops | `crop@B` | native-resolution crop centred on each past step's target, B/n tokens each |
-| Pixels: cross-frame diff (training-free ReVision analogue) | `diff@B` | keep only 28×28 blocks that changed before the next screen (mean abs diff > 3/255), most-changed first, ≤ B/n tokens; dropped **after the vision encoder** with original M-RoPE positions kept |
-| Words: summaries (SecAgent-style) | `summary@B` | zero-shot summary of each past screen by the same frozen model (≤120 words, most important first), truncated to B/n tokens; generation cost in `summary_cost.json` |
-| Hybrid (new) | `hybrid@B` | summaries for screens of age ≥3, downscaled pixels for the 2 most recent, from the remaining budget |
+| No history | Neither actions nor screens | — |
+| Actions only | Past actions as text | 0 history tokens |
+| Full history | All past screens at full resolution | 100% |
+| Last-k frames | Most recent k full screens | k = ⌊B · n⌋ |
+| **Pixels:** downscale | GUIPruner-style: older screens smaller | Token share ∝ 0.5^(age−1), water-filled under B |
+| **Pixels:** click crop | Native-resolution crop around the element acted on | B · 1196 tokens per screen |
+| **Pixels:** cross-frame diff | Training-free ReVision analogue: keep only 28×28 blocks that changed before the next screen | Most-changed blocks first; tokens dropped after the vision encoder with their original M-RoPE positions |
+| **Words:** summaries | SecAgent-style zero-shot summary of each screen by the same model | Truncated to B · 1196 tokens per screen |
+| **Hybrid** | Summaries for older screens, downscaled pixels for the 2 most recent | Summaries first, pixels from what remains |
 
-At B=100, `lastk/downscale/crop` equal `full` (identical prompts are run once and shared —
-`dedup_of` in the records). `diff@100` and `summary@100` use their natural length
-(≤ full), so they usually spend less than the budget; the plots against *actual* tokens
-(`fig_tokens_*.png`) show this.
+## Results
 
-**Metrics.** Element accuracy (click point inside a gold box), operation F1 (token F1 of
-"OP value", Mind2Web style), step success rate (element correct ∧ op correct ∧ value exact).
-95% CIs by bootstrap over *tasks*; paired exact McNemar tests with Holm correction.
-Cost: history tokens/step, prompt tokens, prefill latency and peak GPU memory (dedicated
-run on one GPU type, batch 1, warm-up, no sharing between configs, 30 steps/split with a full
-4-screen window).
+![Accuracy vs. history budget](paper/figs/main_budget.png)
 
-**Implementation check.** `tests/test_model.py` verifies that the custom decoder (needed for
-token dropping) produces exactly the argmax tokens of a cache-free forward pass of the stock
-HF model, and that dropping k visual tokens shortens the prompt by exactly k.
-(Note: in transformers 4.57, `model.generate` for Qwen2.5-VL drifts from the cache-free
-forward by ~1–2 logits; we use the cache-free forward as the reference.)
+Step success rate (all splits, 908 steps):
 
-**Differences from the proposal.** AndroidControl dropped (the official release is a ~47 GB
-download with no test-only subset; does not fit the 30 GB quota). 7B repeat left to future
-work. Mind2Web evaluated on ~300 steps per split instead of the full test sets. A *No history*
-baseline was added.
+| | 10% | 25% | 50% | 100% |
+|---|---|---|---|---|
+| No history | 0.130 | | | |
+| **Actions only** | **0.177** | | | |
+| Full history | | | | 0.065 |
+| Last-k frames | 0.177 (k=0) | 0.148 | 0.116 | 0.065 |
+| Pixels: downscale | 0.144 | 0.127 | 0.115 | 0.065 |
+| Pixels: click crop | 0.144 | 0.117 | 0.104 | 0.065 |
+| Pixels: cross-frame diff | **0.162** | 0.145 | 0.127 | 0.105 |
+| Words: summaries | 0.155 | **0.156** | **0.156** | **0.156** |
+| Hybrid | 0.149 | 0.122 | 0.115 | 0.075 |
 
-## Running locally (CPU, for debugging only)
-```bash
-uv venv .venv --python 3.11 && uv pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu && uv pip install -r requirements.txt
-python -m pytest tests/test_logic.py -q
-python -m gah.run --run-name local --splits test_task --max-steps 2 --frame-scale 0.35
+**Key findings**
+
+1. **Raw visual history hurts a frozen 3B agent.** Adding the past screens cuts step success
+   from 17.7% (actions only) to 6.5% (p < 10⁻⁴). Every pixel method gets worse as it is given
+   more tokens. The damage grows with trajectory length: from step 6 onward, full history
+   reaches 1.6%, versus 12.1% for actions only.
+2. **At matched budgets, words beat pixels.** Summaries are significantly better than downscaled
+   screens at 25–100% budgets (Holm-corrected p ≤ 0.006) and tied at 10%. They lose only ~2 points
+   relative to actions-only, the smallest loss of any representation that keeps screen information.
+3. **Among pixels, keep what changed.** Cross-frame diff is the best pixel method at every budget,
+   and even uncapped it uses half the tokens of full history while scoring 10.5% vs. 6.5%.
+4. **The hybrid inherits its pixels' cost.** Summaries use little of the budget, so the hybrid
+   spends almost all of it on recent pixels and ends up matching downscaling.
+5. **Cost.** On an RTX A5000 with a full 4-screen window, prefill takes 0.41 s for actions only,
+   0.46 s for summaries and 1.91 s for full history. Summaries need a one-time ~3.7 s
+   generation per screen. Diff saves LLM tokens but not latency, because every frame still
+   passes through the vision encoder.
+
+![By trajectory position and split](paper/figs/position_split.png)
+
+**Takeaway:** for frozen VLM agents, keep history textual. If screens are needed, send only what
+changed. Whether this holds for agents trained with visual history is the main open question.
+
+## Repository layout
+
 ```
+gah/prep_mind2web.py   download test shards, crop 1280x720 viewports around targets, write steps.jsonl
+gah/imaging.py         token arithmetic (1 token = 28x28 px), resizing, crops, block diffs
+gah/history.py         all history representations and budget fitting
+gah/prompt.py          agent prompt, summary prompt, action parser
+gah/model.py           Qwen2.5-VL runner: visual-token dropping + KV-cached greedy decoding
+gah/run.py             experiment grid: sharded, resumable, shares identical prompts
+gah/metrics.py         element accuracy, operation F1, step success, error categories
+gah/analyze.py         tables, bootstrap CIs, McNemar tests, plots
+gah/viz.py             draw gold boxes / predictions on frames
+paper/                 report source (LaTeX), figure/table generation, compiled PDF
+setup/, slurm/         environment setup and Slurm jobs (UMIACS Nexus)
+tests/                 logic tests and model tests
+```
+
+**Implementation check.** `tests/test_model.py` verifies that the custom decoder, which the diff
+method needs for token dropping, yields exactly the argmax tokens of a cache-free forward pass of
+the stock model. It also checks that dropping k visual tokens shortens the prompt by exactly k.
+In transformers 4.57, `model.generate` for Qwen2.5-VL drifts from that forward pass by ~1–2
+logits, so it is not used as the reference.
+
+## Reproducing
+
+Requires Linux with one NVIDIA GPU of ≥16 GB, and about 15 GB of disk.
+
+```bash
+bash setup/install.sh        # Python env (uv) + pinned packages; all caches stay inside the repo
+bash setup/download.sh       # model + Mind2Web subset (fixed seed; revision recorded in data/mind2web/manifest.json)
+python -m gah.run --run-name main --shard 0 --num-shards 1     # or: sbatch slurm/grid.sbatch (4 shards)
+python -m gah.run --run-name latency --latency                  # clean latency/memory measurement
+python -m gah.analyze --run results/main --latency results/latency
+python paper/make_figs.py    # figures and tables for the report
+```
+
+The full grid is 27 configurations × 908 steps = 24,516 predictions. It took about 2 GPU-hours
+per shard on four RTX A4000s, plus 0.8 GPU-hours for the summaries.
+
+## Limitations
+
+- One frozen 3B model. Models fine-tuned with screenshot histories, and larger models, may
+  behave differently.
+- Offline evaluation with ground-truth past actions, which makes actions-only a strong baseline.
+- About 300 steps per split rather than the full test sets, and a 1280×720 viewport around each
+  target.
+- Training-free reimplementations of prior methods capture their core idea, not their training.
+- Not evaluated: mobile benchmarks (AndroidControl) and the 7B model.
