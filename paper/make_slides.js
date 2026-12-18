@@ -94,7 +94,7 @@ const axis = (o) => Object.assign({
 {
   const s = pres.addSlide({ masterName: "CONTENT" });
   s.addText("Raw screenshots made the agent worse", { placeholder: "title" });
-  s.addChart(pres.charts.BAR, [{ name: "Step success", labels: ["No history", "Past actions\n(text)", "Actions +\n4 screenshots"],
+  s.addChart(pres.charts.BAR, [{ name: "Step success", labels: ["No history", "Actions only", "Actions + 4 screens"],
       values: [13.0, 17.7, 6.5] }],
     axis({ x: 0.6, y: 1.2, w: 5.4, h: 3.9, barDir: "col", barGapWidthPct: 70,
       chartColors: [COL.none, COL.actions, COL.down], showLegend: false,
@@ -213,5 +213,22 @@ const axis = (o) => Object.assign({
 (async () => {
   await pres.writeFile({ fileName: OUT });
   await applyTheme(OUT, THEME);
+  // Google Slides ignores multi-level category labels (shows 1, 2, 3): rewrite them as plain string refs.
+  const JSZip = require("jszip");
+  const fs = require("fs");
+  const zip = await JSZip.loadAsync(fs.readFileSync(OUT));
+  for (const name of Object.keys(zip.files).filter((n) => /^ppt\/charts\/chart\d+\.xml$/.test(n))) {
+    let x = await zip.file(name).async("string");
+    x = x.replace(/<c:multiLvlStrRef>([\s\S]*?)<\/c:multiLvlStrRef>/g, (m, inner) => {
+      const f = inner.match(/<c:f>[\s\S]*?<\/c:f>/)[0];
+      const cnt = inner.match(/<c:ptCount val="\d+"\/>/)[0];
+      const pts = inner.match(/<c:pt idx="\d+">[\s\S]*?<\/c:pt>/g).join("");
+      return `<c:strRef>${f}<c:strCache>${cnt}${pts}</c:strCache></c:strRef>`;
+    });
+    zip.file(name, x);
+  }
+  const flat = new JSZip(); // no folder entries: cloud importers choke on them
+  for (const [n, f] of Object.entries(zip.files)) if (!f.dir) flat.file(n, await f.async("nodebuffer"), { createFolders: false });
+  fs.writeFileSync(OUT, await flat.generateAsync({ type: "nodebuffer", compression: "DEFLATE" }));
   console.log("wrote", OUT);
 })();
