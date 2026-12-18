@@ -44,9 +44,11 @@ def build_content(task, steps, t, plan, current_dims):
             add(f"Previous actions:\n{lines}\n")
     shown = [e for e in plan.entries if e.kind != "omitted"]
     if shown:
-        add("\nScreens from previous steps (oldest first):\n")
+        add("\nScreens from previous steps (oldest first). These are only context: the action "
+            "shown with each screen has ALREADY been done.\n")
         for e in shown:
-            head = f"Screen before action {e.step_idx + 1}"
+            done = clean_repr(steps[e.step_idx]["action_repr"])
+            head = f"Screen before action {e.step_idx + 1} (already done: {done})"
             if e.kind == "summary":
                 add(f"{head} (text summary): {e.text}\n")
             else:
@@ -55,9 +57,13 @@ def build_content(task, steps, t, plan, current_dims):
                 items.append({"type": "image", "spec": e.image})
                 add("\n")
     w, h = current_dims
-    add("\nCurrent screen:")
+    add("\nCurrent screen (act on this one):")
     items.append({"type": "image", "spec": "current"})
-    add("\n" + INSTRUCTION.format(w=w, h=h))
+    extra = ""
+    if shown:
+        extra = ("Do not repeat an action that is already done. The point must be on the CURRENT "
+                 "screen (the last image), not on a previous screen.\n")
+    add("\n" + extra + INSTRUCTION.format(w=w, h=h))
     # merge adjacent text items
     merged = []
     for it in items:
