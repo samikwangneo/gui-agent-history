@@ -80,11 +80,12 @@ const axis = (o) => Object.assign({
   s.addText("Five ways to remember one screen", { placeholder: "title" });
   s.addImage({ path: REPO + "/paper/figs/representations.png", x: 0.6, y: 1.15, w: 8.8, h: 8.8 * 545 / 1490 });
   const facts = [["Model", "Qwen2.5-VL-3B, frozen"], ["Data", "Mind2Web, 908 steps"],
-                 ["History", "last 4 screens + past actions"], ["Budget", "10 / 25 / 50 / 100% of full"]];
+                 ["Budget", "10 / 25 / 50 / 100% of full"], ["Baseline: actions only", "past actions only, no screens"]];
+  s.addText("Every method also gets the past actions as text (e.g. CLICK \"Search\"); they differ only in how the last 4 screens are shown.", tb({ x: 0.6, y: 5.15, w: 8.4, h: 0.3, fontSize: 11, color: MUTED }));
   facts.forEach(([k, v], i) => {
     const x = 0.6 + i * 2.25;
-    s.addText(k, tb({ x, y: 4.55, w: 2.1, h: 0.25, fontSize: 11, color: MUTED }));
-    s.addText(v, tb({ x, y: 4.8, w: 2.1, h: 0.3, fontSize: 13, bold: true }));
+    s.addText(k, tb({ x, y: 4.45, w: 2.1, h: 0.25, fontSize: 11, color: MUTED }));
+    s.addText(v, tb({ x, y: 4.7, w: 2.1, h: 0.3, fontSize: 12, bold: true }));
   });
   s.addNotes("Here's one past screen, represented each way. Downscale keeps the whole screen at lower resolution. Click crop keeps a full-resolution window around the element that was clicked. Cross-frame diff keeps only the patches that changed before the next screen; I drop the unchanged tokens inside the model while keeping their original positions. And the summary is a short description written by the same model. Everything else is fixed: a frozen Qwen2.5-VL 3B, 908 steps from Mind2Web, the last four screens, and each method gets the same budget: 10, 25, 50 or 100 percent of full-history tokens.");
 }
