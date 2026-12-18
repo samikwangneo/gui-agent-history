@@ -161,12 +161,19 @@ def process_split(split, target_steps, seed):
     by_task = defaultdict(list)
     for r in rows:
         by_task[r["annotation_id"]].append(r)
-    complete = []
+    complete, no_img = [], 0
     for tid, rs in by_task.items():
         n = len(rs[0]["action_reprs"])
         idx = sorted(int(r["target_action_index"]) for r in rs)
-        if idx == list(range(n)):
-            complete.append(tid)
+        if idx != list(range(n)):
+            continue
+        # a few rows in the dataset have no screenshot; skip those tasks entirely
+        if any(not r.get("screenshot") or not r["screenshot"].get("bytes") for r in rs):
+            no_img += 1
+            continue
+        complete.append(tid)
+    if no_img:
+        print(f"[process] {split}: skipped {no_img} complete tasks with a missing screenshot")
     rng = random.Random(seed)
     complete.sort()
     rng.shuffle(complete)
