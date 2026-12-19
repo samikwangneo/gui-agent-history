@@ -10,8 +10,6 @@ This project compares those representations **head-to-head, on one frozen model,
 token budgets**. It asks: *at a fixed token budget, should an agent remember past screens as
 compressed pixels, as words, or as a mix of both?*
 
-![What each history representation looks like](paper/figs/representations.png)
-
 ## Setup
 
 | | |
